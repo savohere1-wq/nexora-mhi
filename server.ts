@@ -13,7 +13,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Modality, type LiveServerMessage } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 
-import { db, logSystemError, newId, recordAiUsage } from './server/db/index.ts';
+import { db, dbPath, logSystemError, newId, recordAiUsage } from './server/db/index.ts';
 import {
   clearAuthCookie,
   comparePassword,
@@ -87,7 +87,7 @@ import type {
   ThinkingMode,
   UserPreferences,
   UserRole,
-} from './src/types/nova.ts';
+} from './src/types/nexora.ts';
 
 const isProd = process.env.NODE_ENV === 'production';
 const portArgIdx = process.argv.indexOf('--port');
@@ -471,7 +471,8 @@ async function startServer() {
 
   app.get('/api/subscriptions/plans', (req, res) => {
     const authHeader = req.headers.authorization;
-    const cookieToken = (req as express.Request & { cookies?: Record<string, string> }).cookies?.nova_session;
+    const cookies = (req as express.Request & { cookies?: Record<string, string> }).cookies;
+    const cookieToken = cookies?.nexora_session || cookies?.nova_session;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : cookieToken;
     const decoded = token ? verifyAuthToken(token) : null;
     const claimsRemainingToday = decoded ? Math.max(0, 3 - getDailyAdClaimsCount(decoded.sub)) : 3;
@@ -1481,6 +1482,8 @@ async function startServer() {
       mapsMode,
       imageMode,
       imageAspectRatio,
+      imageStyle,
+      imageEngine,
       userLocation,
       systemRole,
       attachments,
@@ -1497,6 +1500,8 @@ async function startServer() {
       mapsMode?: boolean;
       imageMode?: boolean;
       imageAspectRatio?: string;
+      imageStyle?: string;
+      imageEngine?: string;
       userLocation?: { lat: number; lng: number };
       systemRole?: string;
       attachments?: AttachmentPayload[];
@@ -1605,11 +1610,22 @@ async function startServer() {
 
     const latestUserContext = contextMessages.filter((m) => m.role === 'user').slice(-1)[0];
     const latestUserPrompt = trimmedMsg || latestUserContext?.content || '';
-    const latestImageAttachment =
-      (attachments || []).find((a) => a.base64 && a.mimeType.startsWith('image/')) ||
-      (latestUserContext?.attachments || []).find((a) => a.base64 && a.mimeType.startsWith('image/'));
+    const directImageAttachment =
+      (attachments || []).find((a) => (a.base64 || a.dataUrl) && a.mimeType.startsWith('image/')) ||
+      (latestUserContext?.attachments || []).find((a) => (a.base64 || a.dataUrl) && a.mimeType.startsWith('image/'));
 
-    const imageIntent = detectChatImageIntent(latestUserPrompt, Boolean(latestImageAttachment));
+    const recentConversationImage = [...contextMessages]
+      .reverse()
+      .flatMap((m) => m.attachments || [])
+      .find((a) => (a.base64 || a.dataUrl) && a.mimeType?.startsWith('image/'));
+
+    const imageIntent = detectChatImageIntent(
+      latestUserPrompt,
+      Boolean(directImageAttachment),
+      Boolean(recentConversationImage)
+    );
+    const activeImageReference =
+      directImageAttachment || (imageIntent.editMode ? recentConversationImage : undefined);
     const shouldGenerateImage =
       Boolean(imageMode) ||
       (!researchMode && !mapsMode && !learningMode && imageIntent.isImageRequest);
@@ -1640,7 +1656,7 @@ async function startServer() {
       const start = Date.now();
       const aspectRatio = imageAspectRatio || imageIntent.aspectRatio || '1:1';
       const promptText = imageIntent.isImageRequest ? imageIntent.cleanedPrompt : latestUserPrompt.trim();
-      const featureId: FeatureId = latestImageAttachment ? 'image_editing' : 'image_generation';
+      const featureId: FeatureId = activeImageReference ? 'image_editing' : 'image_generation';
 
       try {
         reservation = reserveGenerationSlot({
@@ -1656,14 +1672,28 @@ async function startServer() {
           aspectRatio,
         });
 
+        let refBase64 = activeImageReference?.base64;
+        if (!refBase64 && activeImageReference?.dataUrl) {
+          const commaIdx = activeImageReference.dataUrl.indexOf(',');
+          if (commaIdx >= 0) refBase64 = activeImageReference.dataUrl.slice(commaIdx + 1);
+        }
+        const previousSvgMarkup =
+          activeImageReference?.mimeType === 'image/svg+xml' && refBase64
+            ? Buffer.from(refBase64, 'base64').toString('utf8')
+            : undefined;
+
         const result = await generateStudioVisual({
           prompt: promptText,
           aspectRatio,
           quality: 'hd',
-          style: 'Natural',
-          skipEnhance: true,
-          referenceImageBase64: latestImageAttachment?.base64,
-          referenceImageMimeType: latestImageAttachment?.mimeType,
+          style: imageStyle || 'Natural',
+          model: imageEngine || 'auto',
+          skipEnhance: false,
+          referenceImageBase64:
+            activeImageReference?.mimeType === 'image/svg+xml' ? undefined : refBase64,
+          referenceImageMimeType:
+            activeImageReference?.mimeType === 'image/svg+xml' ? undefined : activeImageReference?.mimeType,
+          previousSvgMarkup,
         });
 
         const finalized = finalizeGenerationSuccess(reservation);
@@ -1719,7 +1749,7 @@ async function startServer() {
           prompt: promptText,
         };
 
-        const caption = latestImageAttachment
+        const caption = activeImageReference
           ? `Here is your edited image for "${promptText}".`
           : `Here is your image for "${promptText}".`;
 
@@ -2136,6 +2166,10 @@ async function startServer() {
       });
 
       const start = Date.now();
+      const previousSvgMarkup =
+        referenceImageMimeType === 'image/svg+xml' && referenceImageBase64
+          ? Buffer.from(referenceImageBase64, 'base64').toString('utf8')
+          : undefined;
       const result = await generateStudioVisual({
         prompt: prompt.trim(),
         aspectRatio: aspectRatio || '1:1',
@@ -2144,9 +2178,10 @@ async function startServer() {
         model,
         imageSize,
         useSearchGrounding: Boolean(useSearchGrounding),
-        skipEnhance: skipEnhance !== false,
-        referenceImageBase64,
-        referenceImageMimeType,
+        skipEnhance: skipEnhance === true,
+        referenceImageBase64: referenceImageMimeType === 'image/svg+xml' ? undefined : referenceImageBase64,
+        referenceImageMimeType: referenceImageMimeType === 'image/svg+xml' ? undefined : referenceImageMimeType,
+        previousSvgMarkup,
       });
 
       const finalized = finalizeGenerationSuccess(reservation);
@@ -3057,9 +3092,7 @@ async function startServer() {
       )
       .all();
 
-    const dbStats = fs.existsSync(process.env.NOVA_DB_PATH || path.resolve(process.cwd(), 'data', 'nova.db'))
-      ? fs.statSync(process.env.NOVA_DB_PATH || path.resolve(process.cwd(), 'data', 'nova.db')).size
-      : 0;
+    const dbStats = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
 
     res.json({
       users,
@@ -3326,7 +3359,7 @@ async function startServer() {
     const cookieHeader = req.headers.cookie || '';
     for (const part of cookieHeader.split(';')) {
       const [k, ...rest] = part.trim().split('=');
-      if (k === 'nova_session') {
+      if (k === 'nexora_session' || k === 'nova_session') {
         return decodeURIComponent(rest.join('='));
       }
     }

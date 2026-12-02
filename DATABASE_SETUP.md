@@ -2,7 +2,7 @@
 
 ## Default Local Relational Persistence (Zero Setup)
 
-Nexora AI ships with an embedded relational SQLite database powered by Node.js 22's built-in `node:sqlite` (`server/db/index.ts`), stored at `./data/nova.db` (configurable via `NOVA_DB_PATH`).
+Nexora AI ships with an embedded relational SQLite database powered by Node.js 22's built-in `node:sqlite` (`server/db/index.ts`), stored at `./data/nexora.db` (configurable via `NEXORA_DB_PATH`).
 
 Tables initialized automatically:
 - `users`, `user_preferences`, `password_resets`

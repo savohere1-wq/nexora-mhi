@@ -16,7 +16,7 @@
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('nova_theme');
+          var saved = localStorage.getItem('nexora_theme') || localStorage.getItem('nova_theme');
           if (saved === 'light') {
             document.documentElement.classList.remove('dark');
           } else {

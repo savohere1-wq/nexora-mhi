@@ -6,7 +6,7 @@ Nexora AI is a full-stack, multi-model AI intelligence platform combining real-t
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Motion, Lucide Icons, React Markdown, KaTeX, Highlight.js.
 - **Backend**: Node.js 22 + Express (`server.ts`) with Server-Sent Events (SSE) streaming, Helmet security headers, rate limiting, Multer file ingestion, and server-side AI adapters.
-- **Persistence**: Built-in relational SQLite (`node:sqlite` in `./data/nova.db`) with foreign keys and indexes, plus a full PostgreSQL + `pgvector` + Row Level Security migration at `supabase/migrations/001_initial_schema.sql`.
+- **Persistence**: Built-in relational SQLite (`node:sqlite` in `./data/nexora.db`) with foreign keys and indexes, plus a full PostgreSQL + `pgvector` + Row Level Security migration at `supabase/migrations/001_initial_schema.sql`.
 - **Authentication & RBAC**: Email registration/login, bcrypt password hashing, JWT HTTP-only cookies + Bearer token headers, password recovery tokens, and server-verified `admin` role enforcement.
 
 ## Quick Start
